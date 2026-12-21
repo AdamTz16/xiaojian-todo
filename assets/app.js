@@ -4,7 +4,7 @@
 (() => {
   "use strict";
 
-  const STORAGE_KEY = "xiaojian.todo.v1";
+  const STORAGE_KEY = "xiaojian.todo.v1"; 
   const STORAGE_VERSION = 1;
   const MAX_LENGTH = 80;
   const VALID_FILTERS = new Set(["all", "active", "done"]);
@@ -39,6 +39,10 @@
   let storageAvailable = canUseStorage();
   let todos = loadTodos();
   let filter = "all";
+  let editingId = null;
+  let editDraft = "";
+  let editError = "";
+  let enteringTodoId = null;
 
   function canUseStorage() {
     try {
@@ -170,11 +174,83 @@
     return svg;
   }
 
+  function createEditIcon() {
+    const svg = document.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("viewBox", "0 0 20 20");
+    svg.setAttribute("aria-hidden", "true");
+    const path = document.createElementNS(SVG_NS, "path");
+    path.setAttribute("d", "M4 15.5h3.2l8.3-8.3-3.2-3.2L4 12.3v3.2Zm7.5-10.5 3.2 3.2M4 18h12");
+    svg.appendChild(path);
+    return svg;
+  }
+
+  function createEditForm(todo) {
+    const form = document.createElement("form");
+    form.className = "task-edit-form";
+    form.noValidate = true;
+    form.setAttribute("aria-label", `编辑待办：${todo.text}`);
+
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "task-edit-input";
+    input.dataset.action = "edit-input";
+    input.value = editDraft;
+    input.maxLength = MAX_LENGTH;
+    input.autocomplete = "off";
+    input.setAttribute("aria-label", `编辑待办：${todo.text}`);
+    input.setAttribute("aria-describedby", "task-edit-error");
+
+    const error = document.createElement("p");
+    error.className = "task-edit-error";
+    error.id = "task-edit-error";
+    error.setAttribute("role", "alert");
+    error.hidden = !editError;
+    error.textContent = editError;
+    if (editError) {
+      input.setAttribute("aria-invalid", "true");
+    }
+
+    const actions = document.createElement("span");
+    actions.className = "task-edit-actions";
+
+    const save = document.createElement("button");
+    save.type = "submit";
+    save.className = "task-edit-save";
+    save.dataset.action = "edit-save";
+    save.textContent = "保存";
+
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "task-edit-cancel";
+    cancel.dataset.action = "edit-cancel";
+    cancel.textContent = "取消";
+
+    actions.append(save, cancel);
+    form.append(input, actions, error);
+    return form;
+  }
+
   function createTaskElement(todo, index) {
     const item = document.createElement("li");
-    item.className = `task-item${todo.done ? " is-done" : ""}`;
+    const isEditing = todo.id === editingId;
+    const isEntering = todo.id === enteringTodoId;
+    item.className = [
+      "task-item",
+      todo.done ? "is-done" : "",
+      isEditing ? "is-editing" : "",
+      isEntering ? "is-new" : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
     item.dataset.id = todo.id;
-    item.style.animationDelay = `${Math.min(index, 6) * 34}ms`;
+    if (isEntering) {
+      item.style.animationDelay = `${Math.min(index, 6) * 34}ms`;
+    }
+
+    if (isEditing) {
+      item.appendChild(createEditForm(todo));
+      return item;
+    }
 
     const toggle = document.createElement("input");
     toggle.type = "checkbox";
@@ -200,7 +276,15 @@
     remove.setAttribute("aria-label", `删除待办：${todo.text}`);
     remove.appendChild(createIcon());
 
-    item.append(toggle, label, remove);
+    const edit = document.createElement("button");
+    edit.type = "button";
+    edit.className = "task-edit";
+    edit.dataset.action = "edit";
+    edit.title = "编辑";
+    edit.setAttribute("aria-label", `编辑待办：${todo.text}`);
+    edit.appendChild(createEditIcon());
+
+    item.append(toggle, label, edit, remove);
     return item;
   }
 
@@ -236,17 +320,20 @@
     const percent = total === 0 ? 0 : Math.round((done / total) * 100);
     const visible = getVisibleTodos();
     let focusedTodoId = null;
+    let focusedAction = null;
     if (
       document.activeElement &&
       document.activeElement.matches &&
-      document.activeElement.matches(".task-toggle")
+      document.activeElement.matches(".task-toggle, .task-edit-input")
     ) {
       focusedTodoId =
         document.activeElement.closest(".task-item")?.dataset.id || null;
+      focusedAction = document.activeElement.dataset.action || null;
     }
 
     const fragment = document.createDocumentFragment();
     visible.forEach((todo, index) => fragment.appendChild(createTaskElement(todo, index)));
+    enteringTodoId = null;
     refs.list.replaceChildren(fragment);
     refs.list.hidden = visible.length === 0;
     refs.empty.hidden = visible.length !== 0;
@@ -294,11 +381,18 @@
       : "浏览器当前禁止写入本地存储，请勿关闭页面，否则本次修改可能丢失。";
 
     if (focusedTodoId) {
-      const replacement = Array.from(refs.list.querySelectorAll(".task-toggle")).find(
-        (toggle) => toggle.closest(".task-item")?.dataset.id === focusedTodoId,
+      const focusedItem = Array.from(refs.list.querySelectorAll(".task-item")).find(
+        (item) => item.dataset.id === focusedTodoId,
+      );
+      const replacement = focusedItem?.querySelector(
+        focusedAction === "edit-input" ? ".task-edit-input" : ".task-toggle",
       );
       if (replacement) {
         replacement.focus({ preventScroll: true });
+        if (replacement instanceof HTMLInputElement && focusedAction === "edit-input") {
+          const end = replacement.value.length;
+          replacement.setSelectionRange(end, end);
+        }
       } else {
         const activeFilter = refs.filterButtons.find(
           (button) => button.dataset.filter === filter,
@@ -325,6 +419,71 @@
     refs.input.removeAttribute("aria-invalid");
   }
 
+  function focusTaskControl(id, selector) {
+    const item = Array.from(refs.list.querySelectorAll(".task-item")).find(
+      (entry) => entry.dataset.id === id,
+    );
+    item?.querySelector(selector)?.focus({ preventScroll: true });
+  }
+
+  function beginEdit(id) {
+    const todo = todos.find((entry) => entry.id === id);
+    if (!todo) {
+      return;
+    }
+    editingId = id;
+    editDraft = todo.text;
+    editError = "";
+    render();
+    focusTaskControl(id, ".task-edit-input");
+  }
+
+  function cancelEdit() {
+    if (editingId === null) {
+      return;
+    }
+    const previousId = editingId;
+    editingId = null;
+    editDraft = "";
+    editError = "";
+    render();
+    focusTaskControl(previousId, ".task-edit");
+    announce("已取消编辑。");
+  }
+
+  function commitEdit(id) {
+    const todo = todos.find((entry) => entry.id === id);
+    if (!todo) {
+      return;
+    }
+    const text = editDraft.replace(/\s+/g, " ").trim();
+
+    if (!text) {
+      editError = "待办内容不能为空，写清楚一件具体的小事。";
+      render();
+      focusTaskControl(id, ".task-edit-input");
+      return;
+    }
+    if (text.length > MAX_LENGTH) {
+      editError = `一项待办最多写 ${MAX_LENGTH} 个字符，试着把它说得更简短。`;
+      render();
+      focusTaskControl(id, ".task-edit-input");
+      return;
+    }
+
+    const changed = text !== todo.text;
+    editingId = null;
+    editDraft = "";
+    editError = "";
+    if (changed) {
+      todo.text = text;
+      persistTodos();
+    }
+    render();
+    focusTaskControl(id, ".task-edit");
+    announce(changed ? `已修改待办：${text}` : "待办内容没有变化。");
+  }
+
   function addTodo() {
     const text = refs.input.value.replace(/\s+/g, " ").trim();
 
@@ -340,6 +499,10 @@
     }
 
     const todo = { id: makeId(), text, done: false, createdAt: Date.now() };
+    editingId = null;
+    editDraft = "";
+    editError = "";
+    enteringTodoId = todo.id;
     todos.unshift(todo);
     const saved = persistTodos();
     filter = "all";
@@ -367,6 +530,11 @@
       return;
     }
     const [removed] = todos.splice(index, 1);
+    if (editingId === id) {
+      editingId = null;
+      editDraft = "";
+      editError = "";
+    }
     persistTodos();
     render();
     refs.filterButtons
@@ -380,6 +548,9 @@
     if (removedCount === 0) {
       return;
     }
+    editingId = null;
+    editDraft = "";
+    editError = "";
     todos = todos.filter((todo) => !todo.done);
     persistTodos();
     render();
@@ -391,6 +562,9 @@
     if (!VALID_FILTERS.has(nextFilter) || nextFilter === filter) {
       return;
     }
+    editingId = null;
+    editDraft = "";
+    editError = "";
     filter = nextFilter;
     render();
     announce(`已切换到${FILTER_NAMES[filter]}视图。`);
@@ -418,16 +592,67 @@
     }
   });
 
+  refs.list.addEventListener("input", (event) => {
+    const target = event.target;
+    if (!(target instanceof HTMLInputElement) || target.dataset.action !== "edit-input") {
+      return;
+    }
+    editDraft = target.value;
+    if (editError) {
+      editError = "";
+      target.removeAttribute("aria-invalid");
+      const error = target.closest(".task-edit-form")?.querySelector(".task-edit-error");
+      if (error) {
+        error.textContent = "";
+        error.hidden = true;
+      }
+    }
+  });
+
+  refs.list.addEventListener("submit", (event) => {
+    const form = event.target;
+    if (!(form instanceof HTMLFormElement) || !form.matches(".task-edit-form")) {
+      return;
+    }
+    event.preventDefault();
+    const item = form.closest(".task-item");
+    if (item?.dataset.id) {
+      commitEdit(item.dataset.id);
+    }
+  });
+
+  refs.list.addEventListener("keydown", (event) => {
+    if (
+      event.key === "Escape" &&
+      event.target instanceof HTMLInputElement &&
+      event.target.dataset.action === "edit-input"
+    ) {
+      event.preventDefault();
+      cancelEdit();
+    }
+  });
+
   refs.list.addEventListener("click", (event) => {
     const target = event.target instanceof Element
-      ? event.target.closest("button[data-action='delete']")
+      ? event.target.closest(
+          "button[data-action='edit'], button[data-action='edit-cancel'], button[data-action='delete']",
+        )
       : null;
     if (!target) {
       return;
     }
+    if (target.dataset.action === "edit-cancel") {
+      event.preventDefault();
+      cancelEdit();
+      return;
+    }
     const item = target.closest(".task-item");
     if (item?.dataset.id) {
-      deleteTodo(item.dataset.id);
+      if (target.dataset.action === "edit") {
+        beginEdit(item.dataset.id);
+      } else {
+        deleteTodo(item.dataset.id);
+      }
     }
   });
 
@@ -452,6 +677,9 @@
     if (event.key !== STORAGE_KEY) {
       return;
     }
+    editingId = null;
+    editDraft = "";
+    editError = "";
     todos = loadTodos();
     render();
   });

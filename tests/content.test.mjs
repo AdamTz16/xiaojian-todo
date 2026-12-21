@@ -56,7 +56,7 @@ test("项目文件完整", () => {
 
 test("包元数据表达清晰且无第三方依赖", () => {
   assert.equal(pkg.name, "xiaojian-todo");
-  assert.equal(pkg.version, "1.0.0");
+  assert.equal(pkg.version, "1.1.0");
   assert.equal(pkg.private, true);
   assert.equal(pkg.type, "module");
   assert.equal(pkg.license, "MIT");
@@ -79,8 +79,9 @@ test("页面声明语言、编码、视口与描述", () => {
 });
 
 test("版本号在包、页面与更新记录中一致", () => {
-  assert.match(html, /class="version-chip">v1\.0\.0</);
-  assert.match(html, /<footer class="site-footer">[\s\S]*?<span>v1\.0\.0<\/span>/);
+  assert.match(html, /class="version-chip">v1\.1\.0</);
+  assert.match(html, /<footer class="site-footer">[\s\S]*?<span>v1\.1\.0<\/span>/);
+  assert.match(read("CHANGELOG.md"), /^## \[1\.1\.0\] - 2026-12-21$/m);
   assert.match(read("CHANGELOG.md"), /^## \[1\.0\.0\] - 2026-12-21$/m);
   assert.match(read("CHANGELOG.md"), /^# 版本记录/m);
   assert.match(read("LICENSE"), /^MIT License/);
@@ -200,6 +201,13 @@ test("样式表结构完整并具备关键可访问性与响应式规则", () =>
     ".skip-link",
     ".sr-only",
     ".task-item",
+    ".task-item.is-new",
+    ".task-item.is-editing",
+    ".task-edit-input",
+    ".task-edit-form",
+    ".task-edit-error",
+    ".task-edit-save",
+    ".task-edit-cancel",
     ".is-done",
     ".input-error",
     ".storage-note.is-warning",
@@ -226,6 +234,15 @@ test("脚本语法有效并保持零依赖、纯文本渲染和本地存储约�
   assert.match(js, /const STORAGE_VERSION = 1;/);
   assert.match(js, /const MAX_LENGTH = 80;/);
   assert.match(js, /VALID_FILTERS = new Set\(\["all", "active", "done"\]\)/);
+  assert.match(js, /let editingId = null;/);
+  assert.match(js, /let enteringTodoId = null;/);
+  assert.match(js, /function beginEdit\(id\)/);
+  assert.match(js, /function commitEdit\(id\)/);
+  assert.match(js, /function cancelEdit\(\)/);
+  assert.match(js, /event\.key === "Escape"/);
+  assert.match(js, /editDraft = target\.value;/);
+  assert.match(js, /if \(changed\) \{\s+todo\.text = text;\s+persistTodos\(\);/);
+  assert.match(js, /isEntering \? "is-new" : ""/);
   assert.match(js, /window\.localStorage\.setItem\(/);
   assert.match(js, /JSON\.stringify\(\{ version: STORAGE_VERSION, todos \}\)/);
   assert.match(js, /catch \(error\) \{\s+storageAvailable = false;\s+return false;/);
