@@ -1,0 +1,15 @@
+{
+  "name": "xiaojian-todo",
+  "version": "1.0.0",
+  "description": "小笺待办：一款本地优先、零依赖、离线可用的轻量待办工具。",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test tests/content.test.mjs",
+    "test:browser": "node tests/browser-smoke.mjs"
+  }
+}

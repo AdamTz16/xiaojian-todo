@@ -1,0 +1,21 @@
+# 操作系统与编辑器
+.DS_Store
+Thumbs.db
+Desktop.ini
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# 依赖、构建与测试产物
+node_modules/
+coverage/
+dist/
+test-results/
+playwright-report/
+*.log
+
+# 本地环境变量与个人配置
+.env
+.env.*
+!.env.example
