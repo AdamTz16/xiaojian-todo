@@ -1,6 +1,6 @@
 {
   "name": "xiaojian-todo",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "小笺待办：一款本地优先、零依赖、离线可用的轻量待办工具。",
   "private": true,
   "type": "module",

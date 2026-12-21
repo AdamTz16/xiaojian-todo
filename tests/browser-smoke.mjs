@@ -139,9 +139,12 @@ try {
       const q = (s) => document.querySelector(s);
       const items = [...document.querySelectorAll(".task-item")].map((li) => ({
         id: li.dataset.id,
-        text: li.querySelector(".task-text").textContent,
+        text: (li.querySelector(".task-text") || li.querySelector(".task-edit-input"))?.textContent
+          ?? li.querySelector(".task-edit-input")?.value ?? "",
         done: li.classList.contains("is-done"),
-        checked: li.querySelector(".task-toggle").checked,
+        editing: li.classList.contains("is-editing"),
+        isNew: li.classList.contains("is-new"),
+        checked: li.querySelector(".task-toggle")?.checked ?? false,
       }));
       const counts = [...document.querySelectorAll(".filter-button")].map((b) => ({
         filter: b.dataset.filter,
@@ -180,6 +183,13 @@ try {
         live: q("#live-status").textContent,
         total: items.length,
         done: items.filter((x) => x.done).length,
+        editingCount: items.filter((x) => x.editing).length,
+        newCount: items.filter((x) => x.isNew).length,
+        editValue: q(".task-edit-input")?.value ?? null,
+        editErrorHidden: q(".task-edit-error")?.hidden ?? null,
+        editErrorText: q(".task-edit-error")?.textContent ?? "",
+        editInvalid: q(".task-edit-input")?.getAttribute("aria-invalid") ?? null,
+        editButtons: [...document.querySelectorAll(".task-edit")].map((x) => x.getAttribute("aria-label")),
         stored,
         complete: q(".notebook").classList.contains("is-complete"),
         incompatibleImages: document.querySelectorAll("#todo-list img, #todo-list script").length,
@@ -233,6 +243,49 @@ try {
     })()`);
     check(`delete target exists: ${text.slice(0, 20)}`, result === "ok", result);
     await sleep(45);
+  };
+  const editByText = async (text) => {
+    const result = await evaluate(`(() => {
+      const label = [...document.querySelectorAll(".task-text")].find((el) => el.textContent === ${JSON.stringify(text)});
+      if (!label) return "missing-label";
+      const button = label.closest(".task-item").querySelector(".task-edit");
+      if (!button) return "missing-edit-button";
+      button.click();
+      return "ok";
+    })()`);
+    check(`edit target exists: ${text.slice(0, 20)}`, result === "ok", result);
+    await sleep(45);
+  };
+  const setEditValue = async (value) => {
+    const result = await evaluate(`(() => {
+      const el = document.querySelector(".task-edit-input");
+      if (!el) return false;
+      el.value = ${JSON.stringify(value)};
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      return true;
+    })()`);
+    check("edit input exists", result === true);
+    await sleep(20);
+  };
+  const submitEdit = async () => {
+    const result = await evaluate(`(() => {
+      const form = document.querySelector(".task-edit-form");
+      if (!form) return false;
+      form.requestSubmit();
+      return true;
+    })()`);
+    check("edit form exists", result === true);
+    await sleep(45);
+  };
+  // 使用 CDP 发送真实按键，验证 Enter 的默认表单提交与 Escape 的处理逻辑。
+  const pressNativeKey = async (key) => {
+    const info =
+      key === "Enter"
+        ? { code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13, text: "\r" }
+        : { code: "Escape", windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 };
+    await send("Input.dispatchKeyEvent", { type: "keyDown", key, ...info });
+    await send("Input.dispatchKeyEvent", { type: "keyUp", key, ...info, text: undefined });
+    await sleep(70);
   };
   const reload = async () => {
     const loaded = once("Page.loadEventFired");
@@ -365,6 +418,142 @@ try {
   check("删空后回到空状态", state.total === 0 && !state.emptyHidden && state.listHidden && state.emptyTitle === "清单还是空的");
   check("空清单存储为空数组", same(JSON.parse(state.stored), { version: 1, todos: [] }));
   check("空清单进度归零", state.progress === "0 / 0" && state.now === "0" && state.fill === "0%");
+
+  // v1.1.0：原地编辑任务，以及“只在新增时播放入场动画”的回归检查。
+  await add("读十页书");
+  state = await snapshot();
+  check("新增任务会播放入场动画且只标记当前任务", state.newCount === 1 && state.items[0].isNew);
+  check(
+    "每个任务有带可访问名称的编辑按钮",
+    state.editButtons.length === 1 && state.editButtons[0] === "编辑待办：读十页书",
+  );
+  await add("给朋友回电话");
+  state = await snapshot();
+  check(
+    "重渲染只给最新任务添加入场标记",
+    state.newCount === 1 && state.items[0].isNew && !state.items[1].isNew,
+  );
+  const editTodoId = state.items.find((item) => item.text === "读十页书").id;
+  await toggleByText("给朋友回电话", true);
+  state = await snapshot();
+  check(
+    "勾选任务导致重渲染时不会重播所有入场动画",
+    state.newCount === 0 && state.items.find((item) => item.id === editTodoId).done === false,
+  );
+  await toggleByText("给朋友回电话", false);
+
+  await editByText("读十页书");
+  state = await snapshot();
+  check(
+    "点击编辑进入原地编辑并聚焦输入框",
+    state.editingCount === 1 && state.editValue === "读十页书" &&
+      state.activeAction === "edit-input" && state.activeTag === "INPUT" &&
+      state.activeClass.includes("task-edit-input"),
+  );
+  check(
+    "编辑时其他任务保持可读且不会新增或丢失任务",
+    state.total === 2 && same(state.labels, ["给朋友回电话"]),
+  );
+
+  await setEditValue("    ");
+  await pressNativeKey("Enter");
+  state = await snapshot();
+  check(
+    "编辑为空白会被拒绝且保留草稿和焦点",
+    state.editingCount === 1 && state.editValue === "    " &&
+      state.editErrorHidden === false && state.editErrorText.includes("不能为空") &&
+      state.editInvalid === "true" && state.activeAction === "edit-input",
+  );
+  check(
+    "编辑校验失败不会改动已保存的原文",
+    JSON.parse(state.stored).todos.find((todo) => todo.id === editTodoId).text === "读十页书",
+  );
+
+  await setEditValue("  读完手边的 20 页书  ");
+  state = await snapshot();
+  check(
+    "继续输入会清除编辑错误但仍等待保存",
+    state.editingCount === 1 && state.editErrorHidden === true &&
+      state.editInvalid === null && state.editErrorText === "",
+  );
+  await pressNativeKey("Enter");
+  state = await snapshot();
+  check(
+    "保存编辑后规范化空白、保留任务 ID 与顺序",
+    state.editingCount === 0 && state.total === 2 &&
+      state.items[0].text === "给朋友回电话" &&
+      state.items.find((item) => item.id === editTodoId)?.text === "读完手边的 20 页书",
+  );
+  check(
+    "保存后焦点回到该任务的编辑按钮",
+    state.activeAction === "edit" && state.activeTag === "BUTTON" &&
+      state.activeClass.includes("task-edit"),
+  );
+  check(
+    "编辑结果写入 localStorage 且其他任务不变",
+    JSON.parse(state.stored).todos.find((todo) => todo.id === editTodoId).text === "读完手边的 20 页书" &&
+      state.labels.includes("给朋友回电话") && state.progress === "0 / 2" &&
+      state.live.includes("已修改待办"),
+  );
+
+  await editByText("读完手边的 20 页书");
+  const overlongEdit = "新".repeat(81);
+  await setEditValue(overlongEdit);
+  await submitEdit();
+  state = await snapshot();
+  check(
+    "编辑同样拒绝超过 80 字并显示错误",
+    state.editingCount === 1 && state.editValue === overlongEdit &&
+      state.editErrorHidden === false && state.editErrorText.includes("80") &&
+      state.editInvalid === "true" && state.activeAction === "edit-input",
+  );
+  check(
+    "超长草稿不会覆盖持久化原文",
+    JSON.parse(state.stored).todos.find((todo) => todo.id === editTodoId).text === "读完手边的 20 页书",
+  );
+
+  await pressNativeKey("Escape");
+  state = await snapshot();
+  check(
+    "按 Escape 取消编辑、恢复原文并归还焦点",
+    state.editingCount === 0 && state.total === 2 &&
+      state.labels.includes("读完手边的 20 页书") && !state.labels.includes(overlongEdit) &&
+      state.activeAction === "edit" && state.live.includes("已取消编辑") &&
+      JSON.parse(state.stored).todos.find((todo) => todo.id === editTodoId).text === "读完手边的 20 页书",
+  );
+
+  await editByText("读完手边的 20 页书");
+  await setEditValue("未保存的草稿");
+  await click(".task-edit-cancel");
+  state = await snapshot();
+  check(
+    "点击取消按钮会丢弃草稿并把焦点还给编辑按钮",
+    state.editingCount === 0 && state.total === 2 &&
+      state.labels.includes("读完手边的 20 页书") && !state.labels.includes("未保存的草稿") &&
+      state.activeAction === "edit" &&
+      JSON.parse(state.stored).todos.find((todo) => todo.id === editTodoId).text === "读完手边的 20 页书",
+  );
+
+  await editByText("读完手边的 20 页书");
+  await editByText("给朋友回电话");
+  state = await snapshot();
+  check(
+    "同时只允许编辑一项，切换目标会恢复上一项原文",
+    state.editingCount === 1 && state.editValue === "给朋友回电话" &&
+      state.labels.includes("读完手边的 20 页书"),
+  );
+  await submitEdit();
+  state = await snapshot();
+  check(
+    "未修改直接保存会退出编辑且不提示内容已修改",
+    state.editingCount === 0 && state.activeAction === "edit" &&
+      state.live.includes("没有变化") && state.total === 2,
+  );
+
+  await deleteByText("读完手边的 20 页书");
+  await deleteByText("给朋友回电话");
+  state = await snapshot();
+  check("编辑专项任务清理后回到空清单", state.total === 0 && !state.emptyHidden);
 
   // 所有任务的完成状态，用于验证 100% 边界。
   await add("喝一杯水");

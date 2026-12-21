@@ -32,6 +32,10 @@ index.html
 todos: Todo[]           任务，最新添加的排在最前
 filter: all | active | done
 storageAvailable: boolean
+editingId: string | null   正在编辑的任务 ID，同一时间最多一项
+editDraft: string          编辑草稿，不直接写入已保存任务
+editError: string          当前编辑校验错误
+enteringTodoId: string | null  本次新添加、需要播放入场动画的任务 ID
 ```
 
 单条任务：
@@ -43,7 +47,7 @@ storageAvailable: boolean
 | `done` | boolean | 是否已完成 |
 | `createdAt` | number | 创建时的毫秒时间戳 |
 
-`filter` 仅存在于内存中，刷新后恢复为 `all`。日期由 `Intl.DateTimeFormat("zh-CN")` 生成，每分钟刷新一次，格式化失败时使用本地星期与月日回退。
+`filter`、编辑态与入场标记仅存在于内存中，刷新后恢复为 `all`、退出编辑且不播放旧任务动画。日期由 `Intl.DateTimeFormat("zh-CN")` 生成，每分钟刷新一次，格式化失败时使用本地星期与月日回退。
 
 ## 持久化格式
 
@@ -58,7 +62,7 @@ storageAvailable: boolean
 
 ### 写入
 
-添加、勾选、恢复、删除或清理后，脚本序列化完整状态并写入同一个键。写入失败（权限、隐私模式或配额）时：
+添加、有效编辑、勾选、恢复、删除或清理后，脚本序列化完整状态并写入同一个键。取消编辑、未修改直接保存或校验失败都不会改写存储。写入失败（权限、隐私模式或配额）时：
 
 - 本次页面会话继续在内存中工作；
 - `storageAvailable` 变为 `false`，不再尝试写入；
@@ -81,6 +85,9 @@ storageAvailable: boolean
 ```text
 用户操作
   ├─ submit / Enter → addTodo() → 校验 → todos.unshift() → persist → render
+  ├─ 点击编辑     → click 事件委托 → beginEdit() → render（原地编辑框）
+  ├─ 提交编辑     → submit 事件委托 → commitEdit() → 校验 → 更新原任务文字（有变化时）→ persist → render
+  ├─ 取消编辑     → 取消按钮 / Escape → cancelEdit() → render（恢复原文）
   ├─ 勾选复选框   → change 事件委托 → toggleTodo() → persist → render
   ├─ 点击删除     → click 事件委托 → deleteTodo() → persist → render
   ├─ 清理已完成   → click → clearCompleted() → persist → render
@@ -89,7 +96,10 @@ storageAvailable: boolean
 ```
 
 - 列表统一由 `render()` 重建到 DocumentFragment 后替换，逻辑集中，避免局部 DOM 与状态不一致。
+- 同一时间最多一项任务处于编辑态；编辑不会改变任务 ID、完成状态或排序。有效提交先折叠连续空白并去除首尾空白，再复用非空与 80 字符校验；校验失败保留草稿与原文，取消则丢弃草稿。
+- `enteringTodoId` 只指向刚添加的任务，使入场动画只播放一次；随后任何勾选、编辑、筛选或删除引发的重渲染都不会重播整张清单的入场动画。
 - 新增任务、勾选或恢复任务后，如果筛选视图导致正在操作的任务消失，焦点会回到当前筛选按钮，而非落到页面顶部。
+- 进入编辑后焦点位于编辑输入框，重新渲染不会跳走；保存或取消后焦点回到原任务的编辑按钮，切换到另一项编辑时焦点进入新的编辑框。编辑输入中的错误通过 `aria-invalid` 与关联提示传达，修正输入后自动清除。
 - 删除任务或清理已完成事项后，焦点回到输入框或当前筛选按钮。
 - 输入校验失败时保留用户输入，显示错误、设置 `aria-invalid`，并将焦点放回输入框；用户重新输入后自动清除错误。
 - 添加任务会把筛选重置为“全部”，使新任务立即可见。
@@ -107,8 +117,9 @@ storageAvailable: boolean
 
 - 页面使用 `header`、`nav`、`main`、`section`、`footer` 与正确的标题层级；提供跳到正文的链接。
 - 输入框有显式标签、提示、错误关联；进度条使用 `role="progressbar"` 并同步 `aria-valuenow`、`aria-valuetext`。
-- 筛选按钮用 `aria-pressed` 表示选中状态，组容器有可访问名称；任务复选框与删除按钮有包含任务文本的可访问名称。
-- `#live-status` 是 `role="status"`、`aria-live="polite"`、`aria-atomic="true"` 的视觉隐藏区域，用于播报添加、删除、切换与存储状态。
+- 筛选按钮用 `aria-pressed` 表示选中状态，组容器有可访问名称；任务复选框、编辑按钮与删除按钮都有包含任务文本的可访问名称。
+- `#live-status` 是 `role="status"`、`aria-live="polite"`、`aria-atomic="true"` 的视觉隐藏区域，用于播报添加、编辑、取消编辑、删除、切换与存储状态。
+- 编辑输入保留可见的保存 / 取消按钮，支持 `Enter` 提交与 `Esc` 取消；错误信息使用 `role="alert"`，不依赖颜色单独传达。
 - 所有交互控件可通过键盘到达，并定义清晰的 `:focus-visible` 样式；不依赖颜色作为唯一状态标识。
 - 尊重 `prefers-reduced-motion`，关闭入场与背景动效；对无悬停能力的设备隐藏仅装饰用途的信息。
 - 色彩、字号、间距使用设计变量；在 320 px 宽度下仍保留足够的点击目标与可读性。
